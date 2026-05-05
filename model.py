@@ -9,12 +9,15 @@ import torch.nn.functional as F
 # ============================================================
 # TODO 1: Sinh viên tự cài đặt scaled_dot_product_attention
 # ============================================================
-def scaled_dot_product_attention(Q, K, V):
+def scaled_dot_product_attention(Q, K, V, dropout=None):
     d_k = Q.size(-1)
 
     scores = torch.matmul(Q, K.transpose(-2, -1)) / math.sqrt(d_k)
 
     weights = torch.softmax(scores, dim=-1)
+    
+    if dropout is not None:
+        weights = dropout(weights)
 
     output = torch.matmul(weights, V)
     
@@ -38,41 +41,46 @@ class PositionalEncoding(nn.Module):
 
 
 class SelfAttention(nn.Module):
-    def __init__(self, d_model: int):
+    def __init__(self, d_model: int, dropout: float = 0.1):
         super().__init__()
         self.q_proj = nn.Linear(d_model, d_model)
         self.k_proj = nn.Linear(d_model, d_model)
         self.v_proj = nn.Linear(d_model, d_model)
-
+        self.dropout = nn.Dropout(dropout)
     def forward(self, x):
         Q = self.q_proj(x)
         K = self.k_proj(x)
         V = self.v_proj(x)
-        output, weights = scaled_dot_product_attention(Q, K, V)
+        output, weights = scaled_dot_product_attention(
+            Q, K, V,
+            dropout=self.dropout if self.training else None
+        )
         return output, weights
 
 
 class FeedForwardNetwork(nn.Module):
-    def __init__(self, d_model: int, d_ff: int):
+    def __init__(self, d_model: int, d_ff: int, dropout: float = 0.1):
         super().__init__()
         # TODO 2: Sinh vien tu cai dat FFN = Linear(d_model, d_ff) -> ReLU -> Linear(d_ff, d_model)
         self.fc1 = nn.Linear(d_model, d_ff)
         self.fc2 = nn.Linear(d_ff, d_model)
-
+        self.dropout = nn.Dropout(dropout)
+        
     def forward(self, x):
         # TODO 3: Viet forward pass cua FFN
         x = self.fc1(x)
         x = F.relu(x)
         x = self.fc2(x)
+        x = self.dropout(x)
         return x
 
 
 class TransformerEncoderBlock(nn.Module):
-    def __init__(self, d_model: int, d_ff: int):
+    def __init__(self, d_model: int, d_ff: int, dropout: float = 0.1):
         super().__init__()
-        self.self_attention = SelfAttention(d_model)
+        self.self_attention = SelfAttention(d_model, dropout)
         self.norm1 = nn.LayerNorm(d_model)
-        self.ffn = FeedForwardNetwork(d_model, d_ff)
+        self.ffn = FeedForwardNetwork(d_model, d_ff, dropout)
         self.norm2 = nn.LayerNorm(d_model)
 
     def forward(self, x):
@@ -94,11 +102,11 @@ class ClassifierHead(nn.Module):
 
 
 class TransformerClassifier(nn.Module):
-    def __init__(self, vocab_size: int, d_model: int, d_ff: int, max_len: int, num_classes: int):
+    def __init__(self, vocab_size: int, d_model: int, d_ff: int, max_len: int, num_classes: int, dropout: float = 0.1):
         super().__init__()
         self.embedding = nn.Embedding(vocab_size, d_model)
         self.pos_encoding = PositionalEncoding(d_model=d_model, max_len=max_len)
-        self.encoder = TransformerEncoderBlock(d_model=d_model, d_ff=d_ff)
+        self.encoder = TransformerEncoderBlock(d_model=d_model, d_ff=d_ff, dropout=dropout)
         self.classifier = ClassifierHead(d_model=d_model, num_classes=num_classes)
         self.last_attention_weights = None
 
@@ -146,7 +154,22 @@ def _test_encoder_block():
     assert out.shape == (2, 10, 64)
     assert weights.shape == (2, 10, 10)
 
+def _test_attention_no_nan_and_gradient():
+    Q = torch.randn(2, 10, 32, requires_grad=True)
+    K = torch.randn(2, 10, 32, requires_grad=True)
+    V = torch.randn(2, 10, 32, requires_grad=True)
 
+    output, weights = scaled_dot_product_attention(Q, K, V)
+
+    assert not torch.isnan(output).any()
+    assert not torch.isnan(weights).any()
+
+    loss = output.sum()
+    loss.backward()
+
+    assert Q.grad is not None
+    assert K.grad is not None
+    assert V.grad is not None
 def run_tests():
     print("TEST: scaled_dot_product_attention ...", end=" ")
     _test_scaled_dot_product_attention()
@@ -164,6 +187,10 @@ def run_tests():
     _test_encoder_block()
     print("PASSED")
 
+    print("TEST: Attention NaN/Gradient .......", end=" ")
+    _test_attention_no_nan_and_gradient()
+    print("PASSED")
+    
     print("TAT CA TESTS PASSED -- model.py san sang de huan luyen!")
 
 
